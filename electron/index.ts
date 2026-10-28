@@ -14,13 +14,26 @@ import imageUpscayl from "./commands/image-upscayl";
 import { createMainWindow } from "./main-window";
 import electronIsDev from "electron-is-dev";
 import { execPath, modelsPath } from "./utils/get-resource-paths";
-import batchUpscayl from "./commands/batch-upscayl";
+import batchUpscayl, {
+  pauseBatch,
+  resumeBatch,
+  unloadBatch,
+  stopBatch,
+  getBatchStatus,
+  restoreBatchSession,
+} from "./commands/batch-upscayl";
 import doubleUpscayl from "./commands/double-upscayl";
 import autoUpdate from "./commands/auto-update";
 import { FEATURE_FLAGS } from "../common/feature-flags";
 import settings from "electron-settings";
 import pasteImage from "./commands/paste-image";
-import { analyzeImageFile, analyzeBatchFolder } from "./commands/analyze-image";
+import {
+  analyzeImageFile,
+  analyzeBatchFolder,
+  cancelBatchAnalysis,
+  findUpscaledFiles,
+  findUpscaledOutput,
+} from "./commands/analyze-image";
 import path from "path";
 
 // INITIALIZATION
@@ -80,6 +93,10 @@ const cleanupProcesses = async () => {
   try {
     await stop();
   } catch (_) {}
+  try {
+    // Closing the app is an interruption, not a stop: keep the batch resumable on next launch
+    await stopBatch({ keepForResume: true });
+  } catch (_) {}
 };
 
 app.on("window-all-closed", async () => {
@@ -129,8 +146,58 @@ ipcMain.handle("analyze-image", async (_event, imagePath: string) => {
   return await analyzeImageFile(imagePath);
 });
 
-ipcMain.handle("analyze-batch-folder", async (_event, folderPath: string) => {
-  return await analyzeBatchFolder(folderPath);
+ipcMain.handle("analyze-batch-folder", async (event, folderPath: string) => {
+  // Stream partial reports so the renderer can show thumbnails as they are analyzed
+  return await analyzeBatchFolder(folderPath, (partial) => {
+    if (!event.sender.isDestroyed()) {
+      event.sender.send("analyze-batch-progress", partial);
+    }
+  });
+});
+
+ipcMain.handle(
+  ELECTRON_COMMANDS.FIND_UPSCALED_FILES,
+  (
+    _event,
+    payload: { folderPath: string; outputPath?: string; extraDirs?: string[] },
+  ) =>
+    findUpscaledFiles(
+      payload?.folderPath,
+      payload?.outputPath,
+      payload?.extraDirs,
+    ),
+);
+
+ipcMain.handle(
+  ELECTRON_COMMANDS.FIND_UPSCALED_OUTPUT,
+  (
+    _event,
+    payload: {
+      folderPath: string;
+      filename: string;
+      outputPath?: string;
+      extraDirs?: string[];
+    },
+  ) =>
+    findUpscaledOutput(
+      payload?.folderPath,
+      payload?.filename,
+      payload?.outputPath,
+      payload?.extraDirs,
+    ),
+);
+
+ipcMain.on(ELECTRON_COMMANDS.BATCH_PAUSE, () => pauseBatch());
+ipcMain.on(ELECTRON_COMMANDS.BATCH_RESUME, () => resumeBatch());
+ipcMain.on(ELECTRON_COMMANDS.BATCH_UNLOAD, () => unloadBatch());
+ipcMain.on(ELECTRON_COMMANDS.STOP_BATCH, () => stopBatch());
+ipcMain.handle(ELECTRON_COMMANDS.GET_BATCH_STATUS, () => getBatchStatus());
+
+// Pick up a batch that was interrupted by a restart or crash (paused until the user resumes)
+restoreBatchSession();
+
+ipcMain.on("cancel-batch-analysis", () => {
+  cancelBatchAnalysis();
 });
 
 ipcMain.handle("get-gpu-info", async () => {
