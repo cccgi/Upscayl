@@ -13,6 +13,7 @@ import {
   selectedModelIdAtom,
   autoSelectModelAtom,
   batchReportAtom,
+  batchPreselectedFilesAtom,
   batchScanningAtom,
   batchAnalysisSkippedAtom,
   useAdaptiveBatchAtom,
@@ -83,6 +84,9 @@ function UpscaylSteps({
   const [autoSelectModel, setAutoSelectModel] = useAtom(autoSelectModelAtom);
 
   const [batchReport, setBatchReport] = useAtom(batchReportAtom);
+  const preselectedFiles = useAtomValue(batchPreselectedFilesAtom);
+  const preselectedRef = useRef<string[]>([]);
+  preselectedRef.current = preselectedFiles;
   const [batchScanning, setBatchScanning] = useAtom(batchScanningAtom);
   const [batchAnalysisSkipped, setBatchAnalysisSkipped] = useAtom(
     batchAnalysisSkippedAtom,
@@ -240,6 +244,12 @@ function UpscaylSteps({
       );
       // Images that already have an upscaled output (from a previous or interrupted run) start unchecked
       const done = new Set(upscaledFilesRef.current);
+      // Images multi-selected in the picker win over the "everything" default
+      const picked = new Set(preselectedRef.current);
+      if (picked.size > 0) {
+        setBatchSelectedFiles(allFilenames.filter((f) => picked.has(f)));
+        return;
+      }
       setBatchSelectedFiles(
         (originals.length > 0 ? originals : allFilenames).filter(
           (fname) => !done.has(fname),
@@ -451,12 +461,12 @@ function UpscaylSteps({
           batchReport &&
           batchReport.isMixed && (
             <div className="mt-3 flex flex-col gap-2.5 rounded-lg border border-warning/40 bg-warning/5 p-3 transition-all">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold text-warning">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <span className="flex min-w-0 items-center gap-1.5 text-xs font-bold text-warning">
                   <Layers className="h-4 w-4 shrink-0" />
                   Mixed Content ({batchReport.totalImages} images)
                 </span>
-                <span className="badge badge-warning badge-xs text-[10px] font-semibold">
+                <span className="badge badge-warning h-auto shrink-0 whitespace-nowrap px-2 py-0.5 text-[10px] font-semibold">
                   Multi-Model
                 </span>
               </div>
@@ -480,15 +490,15 @@ function UpscaylSteps({
 
               <div className="divider my-0"></div>
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex cursor-pointer select-none items-center gap-2">
                   <input
                     type="checkbox"
-                    className="checkbox-primary checkbox checkbox-xs"
+                    className="checkbox-primary checkbox checkbox-xs shrink-0"
                     checked={useAdaptiveBatch}
                     onChange={(e) => setUseAdaptiveBatch(e.target.checked)}
                   />
-                  <span className="text-xs font-medium">
+                  <span className="whitespace-nowrap text-xs font-medium">
                     Adaptive Smart Upscaling
                   </span>
                 </label>

@@ -40,6 +40,7 @@ const ELECTRON_COMMANDS = {
   STOP_BATCH: "stop-batch",
   FIND_UPSCALED_FILES: "find-upscaled-files",
   FIND_UPSCALED_OUTPUT: "find-upscaled-output",
+  LIST_DIRECTORY: "list-directory",
 } as const;
 
 export { ELECTRON_COMMANDS };

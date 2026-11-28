@@ -15,7 +15,7 @@ import {
   rememberOutputFolderAtom,
   userStatsAtom,
   batchCurrentProcessingAtom,
-  batchSelectedFilesAtom,
+  batchPreselectedFilesAtom,
 } from "../atoms/user-settings-atom";
 import useLogger from "../components/hooks/use-logger";
 import { useToast } from "@/components/ui/use-toast";
@@ -29,6 +29,7 @@ import { FEATURE_FLAGS } from "@common/feature-flags";
 import { ImageFormat, VALID_IMAGE_FORMATS } from "@/lib/valid-formats";
 import { initCustomModels } from "@/components/hooks/use-custom-models";
 import { OnboardingDialog } from "@/components/main-content/onboarding-dialog";
+import FolderBrowserDialog from "@/components/main-content/folder-browser-dialog";
 import useSystemInfo from "@/components/hooks/use-system-info";
 
 const Home = () => {
@@ -60,7 +61,7 @@ const Home = () => {
   const setBatchProgressInfo = useSetAtom(batchProgressInfoAtom);
   const setBatchRunStatus = useSetAtom(batchRunStatusAtom);
   const setBatchCurrentProcessing = useSetAtom(batchCurrentProcessingAtom);
-  const setBatchSelectedFiles = useSetAtom(batchSelectedFilesAtom);
+  const setBatchPreselectedFiles = useSetAtom(batchPreselectedFilesAtom);
   const [doubleUpscaylCounter, setDoubleUpscaylCounter] = useState(0);
   const setModelIds = useSetAtom(customModelIdsAtom);
   const setUserStats = useSetAtom(userStatsAtom);
@@ -81,26 +82,17 @@ const Home = () => {
     validateImagePath(path);
   };
 
-  const selectFolderHandler = async () => {
-    const result = await window.electron.invoke(
-      ELECTRON_COMMANDS.SELECT_FOLDER,
-    );
-    if (result !== null) {
-      const folderPath = typeof result === "string" ? result : result?.folder;
-      logit("🖼 Selected Folder Path: ", folderPath);
-      setBatchFolderPath(folderPath);
-      if (!rememberOutputFolder) {
-        setOutputPath(folderPath);
-      }
-      if (
-        typeof result === "object" &&
-        result?.selectedFiles &&
-        result.selectedFiles.length > 1
-      ) {
-        setBatchSelectedFiles(result.selectedFiles);
-      }
-    } else {
-      logit("🚫 Folder selection cancelled");
+  // In-app browser (thumbnails + an Open button for the folder itself)
+  const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const selectFolderHandler = async () => setFolderBrowserOpen(true);
+
+  const confirmBatchFolder = (folderPath: string, selectedFiles: string[]) => {
+    logit("🖼 Selected Folder Path: ", folderPath);
+    setFolderBrowserOpen(false);
+    setBatchPreselectedFiles(selectedFiles);
+    setBatchFolderPath(folderPath);
+    if (!rememberOutputFolder) {
+      setOutputPath(folderPath);
     }
   };
 
@@ -601,6 +593,11 @@ const Home = () => {
         setDimensions={setDimensions}
       />
       <OnboardingDialog />
+      <FolderBrowserDialog
+        open={folderBrowserOpen}
+        onClose={() => setFolderBrowserOpen(false)}
+        onConfirm={confirmBatchFolder}
+      />
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import prepareNext from "electron-next";
+import net from "net";
 import { autoUpdater } from "electron-updater";
 import log from "electron-log";
 import { app, ipcMain, protocol } from "electron";
@@ -8,6 +9,7 @@ import openFolder from "./commands/open-folder";
 import stop from "./commands/stop";
 import selectFolder from "./commands/select-folder";
 import selectFile from "./commands/select-file";
+import listDirectory from "./commands/list-directory";
 import getModelsList from "./commands/get-models-list";
 import customModelsSelect from "./commands/custom-models-select";
 import imageUpscayl from "./commands/image-upscayl";
@@ -39,8 +41,30 @@ import path from "path";
 // INITIALIZATION
 log.initialize({ preload: true });
 
+// True when something already answers on the renderer dev port (run-latest.bat starts one).
+const isPortInUse = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+
 app.on("ready", async () => {
-  await prepareNext("./renderer");
+  // In dev, electron-next starts its own Next dev server on port 8000. If one is already
+  // running, a second one would share renderer/.next and crash with EPERM / ENOENT.
+  try {
+    if (electronIsDev && (await isPortInUse(8000))) {
+      logit("🔁 Using the renderer dev server already running on port 8000");
+    } else {
+      await prepareNext("./renderer");
+    }
+  } catch (error) {
+    logit("❌ Renderer setup failed: ", error);
+    log.error("Renderer setup failed:", error);
+  }
 
   app.whenReady().then(() => {
     protocol.registerFileProtocol("file", (request, callback) => {
@@ -124,6 +148,8 @@ ipcMain.on(ELECTRON_COMMANDS.STOP, stop);
 ipcMain.on(ELECTRON_COMMANDS.OPEN_FOLDER, openFolder);
 
 ipcMain.handle(ELECTRON_COMMANDS.SELECT_FOLDER, selectFolder);
+
+ipcMain.handle(ELECTRON_COMMANDS.LIST_DIRECTORY, listDirectory);
 
 ipcMain.handle(ELECTRON_COMMANDS.SELECT_FILE, selectFile);
 

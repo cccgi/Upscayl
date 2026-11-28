@@ -39,6 +39,8 @@ export const useAdaptiveBatchAtom = atomWithStorage<boolean>(
 );
 export const batchModelMappingAtom = atom({} as Record<string, string>);
 export const batchSelectedFilesAtom = atom<string[]>([]);
+// Filenames the user multi-selected in the image picker; applied once when the folder scan starts
+export const batchPreselectedFilesAtom = atom<string[]>([]);
 
 export interface BatchCurrentProcessing {
   currentImagePath: string;

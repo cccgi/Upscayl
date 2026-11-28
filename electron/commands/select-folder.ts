@@ -28,21 +28,33 @@ const selectFolder = async (event, options?: SelectFolderOptions | string) => {
     }
   }
 
-  const isImagesMode = typeof options === "object" && options?.mode === "images";
-  const isOutputMode = typeof options === "object" && options?.mode === "output";
+  const isImagesMode =
+    typeof options === "object" && options?.mode === "images";
+  const isOutputMode =
+    typeof options === "object" && options?.mode === "output";
 
   // Use openDirectory for standard folder picking so users can select directories naturally on Windows
-  const dialogProperties: Array<"openFile" | "openDirectory" | "multiSelections"> = isImagesMode
-    ? ["openFile", "multiSelections"]
-    : ["openDirectory"];
+  const dialogProperties: Array<
+    "openFile" | "openDirectory" | "multiSelections"
+  > = isImagesMode ? ["openFile", "multiSelections"] : ["openDirectory"];
 
   const dialogFilters = isImagesMode
     ? [
         {
           name: "Images",
           extensions: [
-            "png", "jpg", "jpeg", "jfif", "webp", "bmp",
-            "PNG", "JPG", "JPEG", "JFIF", "WEBP", "BMP",
+            "png",
+            "jpg",
+            "jpeg",
+            "jfif",
+            "webp",
+            "bmp",
+            "PNG",
+            "JPG",
+            "JPEG",
+            "JFIF",
+            "WEBP",
+            "BMP",
           ],
         },
         { name: "All Files", extensions: ["*"] },
@@ -60,8 +72,8 @@ const selectFolder = async (event, options?: SelectFolderOptions | string) => {
     title: isOutputMode
       ? "Select Output Folder"
       : isImagesMode
-      ? "Select Images for Batch Upscale"
-      : "Select Folder for Batch Upscale",
+        ? "Select Batch Folder (pick one image for the whole folder, or Ctrl+A / multi-select a subset)"
+        : "Select Folder for Batch Upscale",
     message: isOutputMode
       ? "Select output folder for upscaled images"
       : "Select the folder containing images to batch upscale",
@@ -78,7 +90,8 @@ const selectFolder = async (event, options?: SelectFolderOptions | string) => {
     return null;
   } else {
     const chosenPath = filePaths[0];
-    const isDir = fs.existsSync(chosenPath) && fs.statSync(chosenPath).isDirectory();
+    const isDir =
+      fs.existsSync(chosenPath) && fs.statSync(chosenPath).isDirectory();
     const folder = isDir ? chosenPath : path.dirname(chosenPath);
     setSavedBatchUpscaylFolderPath(folder);
     logit("📁 Selected Folder Path: ", folder);
