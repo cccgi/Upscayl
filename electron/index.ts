@@ -1,4 +1,5 @@
 import prepareNext from "electron-next";
+import net from "net";
 import { autoUpdater } from "electron-updater";
 import log from "electron-log";
 import { app, ipcMain, protocol } from "electron";
@@ -8,26 +9,62 @@ import openFolder from "./commands/open-folder";
 import stop from "./commands/stop";
 import selectFolder from "./commands/select-folder";
 import selectFile from "./commands/select-file";
+import listDirectory from "./commands/list-directory";
 import getModelsList from "./commands/get-models-list";
 import customModelsSelect from "./commands/custom-models-select";
 import imageUpscayl from "./commands/image-upscayl";
 import { createMainWindow } from "./main-window";
 import electronIsDev from "electron-is-dev";
 import { execPath, modelsPath } from "./utils/get-resource-paths";
-import batchUpscayl from "./commands/batch-upscayl";
+import batchUpscayl, {
+  pauseBatch,
+  resumeBatch,
+  unloadBatch,
+  stopBatch,
+  getBatchStatus,
+  restoreBatchSession,
+} from "./commands/batch-upscayl";
 import doubleUpscayl from "./commands/double-upscayl";
 import autoUpdate from "./commands/auto-update";
 import { FEATURE_FLAGS } from "../common/feature-flags";
 import settings from "electron-settings";
 import pasteImage from "./commands/paste-image";
-import { analyzeImageFile, analyzeBatchFolder } from "./commands/analyze-image";
+import {
+  analyzeImageFile,
+  analyzeBatchFolder,
+  cancelBatchAnalysis,
+  findUpscaledFiles,
+  findUpscaledOutput,
+} from "./commands/analyze-image";
 import path from "path";
 
 // INITIALIZATION
 log.initialize({ preload: true });
 
+// True when something already answers on the renderer dev port (run-latest.bat starts one).
+const isPortInUse = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+
 app.on("ready", async () => {
-  await prepareNext("./renderer");
+  // In dev, electron-next starts its own Next dev server on port 8000. If one is already
+  // running, a second one would share renderer/.next and crash with EPERM / ENOENT.
+  try {
+    if (electronIsDev && (await isPortInUse(8000))) {
+      logit("🔁 Using the renderer dev server already running on port 8000");
+    } else {
+      await prepareNext("./renderer");
+    }
+  } catch (error) {
+    logit("❌ Renderer setup failed: ", error);
+    log.error("Renderer setup failed:", error);
+  }
 
   app.whenReady().then(() => {
     protocol.registerFileProtocol("file", (request, callback) => {
@@ -80,6 +117,10 @@ const cleanupProcesses = async () => {
   try {
     await stop();
   } catch (_) {}
+  try {
+    // Closing the app is an interruption, not a stop: keep the batch resumable on next launch
+    await stopBatch({ keepForResume: true });
+  } catch (_) {}
 };
 
 app.on("window-all-closed", async () => {
@@ -108,6 +149,8 @@ ipcMain.on(ELECTRON_COMMANDS.OPEN_FOLDER, openFolder);
 
 ipcMain.handle(ELECTRON_COMMANDS.SELECT_FOLDER, selectFolder);
 
+ipcMain.handle(ELECTRON_COMMANDS.LIST_DIRECTORY, listDirectory);
+
 ipcMain.handle(ELECTRON_COMMANDS.SELECT_FILE, selectFile);
 
 ipcMain.on(ELECTRON_COMMANDS.GET_MODELS_LIST, getModelsList);
@@ -129,8 +172,58 @@ ipcMain.handle("analyze-image", async (_event, imagePath: string) => {
   return await analyzeImageFile(imagePath);
 });
 
-ipcMain.handle("analyze-batch-folder", async (_event, folderPath: string) => {
-  return await analyzeBatchFolder(folderPath);
+ipcMain.handle("analyze-batch-folder", async (event, folderPath: string) => {
+  // Stream partial reports so the renderer can show thumbnails as they are analyzed
+  return await analyzeBatchFolder(folderPath, (partial) => {
+    if (!event.sender.isDestroyed()) {
+      event.sender.send("analyze-batch-progress", partial);
+    }
+  });
+});
+
+ipcMain.handle(
+  ELECTRON_COMMANDS.FIND_UPSCALED_FILES,
+  (
+    _event,
+    payload: { folderPath: string; outputPath?: string; extraDirs?: string[] },
+  ) =>
+    findUpscaledFiles(
+      payload?.folderPath,
+      payload?.outputPath,
+      payload?.extraDirs,
+    ),
+);
+
+ipcMain.handle(
+  ELECTRON_COMMANDS.FIND_UPSCALED_OUTPUT,
+  (
+    _event,
+    payload: {
+      folderPath: string;
+      filename: string;
+      outputPath?: string;
+      extraDirs?: string[];
+    },
+  ) =>
+    findUpscaledOutput(
+      payload?.folderPath,
+      payload?.filename,
+      payload?.outputPath,
+      payload?.extraDirs,
+    ),
+);
+
+ipcMain.on(ELECTRON_COMMANDS.BATCH_PAUSE, () => pauseBatch());
+ipcMain.on(ELECTRON_COMMANDS.BATCH_RESUME, () => resumeBatch());
+ipcMain.on(ELECTRON_COMMANDS.BATCH_UNLOAD, () => unloadBatch());
+ipcMain.on(ELECTRON_COMMANDS.STOP_BATCH, () => stopBatch());
+ipcMain.handle(ELECTRON_COMMANDS.GET_BATCH_STATUS, () => getBatchStatus());
+
+// Pick up a batch that was interrupted by a restart or crash (paused until the user resumes)
+restoreBatchSession();
+
+ipcMain.on("cancel-batch-analysis", () => {
+  cancelBatchAnalysis();
 });
 
 ipcMain.handle("get-gpu-info", async () => {

@@ -1,5 +1,6 @@
 import { spawn, ChildProcess } from "child_process";
 import { execPath, engineScriptPath, pythonPath } from "./get-resource-paths";
+import { getRemoteEngineConfig, spawnRemoteUpscayl } from "./remote-engine";
 import fs from "fs";
 
 export const spawnUpscayl = (
@@ -8,6 +9,18 @@ export const spawnUpscayl = (
 ) => {
   const filteredCommand = command.filter((arg) => arg !== "");
   logit("📢 Upscayl Command: ", filteredCommand);
+
+  // A configured remote engine (the GPU PC) runs every job. See remote-engine/server.py.
+  const remoteConfig = getRemoteEngineConfig();
+  if (remoteConfig) {
+    return spawnRemoteUpscayl(
+      filteredCommand,
+      remoteConfig,
+      logit,
+    ) as unknown as ChildProcess & {
+      process: ChildProcess;
+    };
+  }
 
   // Check if model requested is a modern model or legacy ncnn
   const nIndex = filteredCommand.indexOf("-n");
@@ -33,19 +46,15 @@ export const spawnUpscayl = (
   let spawnedProcess: ChildProcess;
   if (isPyTorchOrModern && fs.existsSync(engineScriptPath)) {
     logit(`🚀 Spawning Modern Upscayl Engine with Python: ${pythonPath}`);
-    spawnedProcess = spawn(
-      pythonPath,
-      [engineScriptPath, ...filteredCommand],
-      {
-        cwd: undefined,
-        detached: false,
-        env: {
-          ...process.env,
-          PYTHONUTF8: "1",
-          PYTHONIOENCODING: "utf-8",
-        },
+    spawnedProcess = spawn(pythonPath, [engineScriptPath, ...filteredCommand], {
+      cwd: undefined,
+      detached: false,
+      env: {
+        ...process.env,
+        PYTHONUTF8: "1",
+        PYTHONIOENCODING: "utf-8",
       },
-    );
+    });
   } else {
     logit(`⚙️ Spawning Legacy NCNN Binary: ${execPath}`);
     spawnedProcess = spawn(execPath, filteredCommand, {

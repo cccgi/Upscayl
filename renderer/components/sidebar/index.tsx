@@ -104,13 +104,18 @@ const Sidebar = ({
 
   const upscaylHandler = async () => {
     logit("🔄 Resetting Upscaled Image Path");
-    setUpscaledImagePath("");
-    setUpscaledBatchFolderPath("");
-    if (imagePath !== "" || batchFolderPath !== "") {
+    // Only clear the active tab's previous result; the other tab keeps its own
+    if (batchMode) {
+      setUpscaledBatchFolderPath("");
+    } else {
+      setUpscaledImagePath("");
+    }
+    if (batchMode ? batchFolderPath !== "" : imagePath !== "") {
       if (batchMode && batchSelectedFiles.length === 0) {
         toast({
           title: "No Images Selected",
-          description: "Please select at least one image in the gallery to upscale.",
+          description:
+            "Please select at least one image in the gallery to upscale.",
         });
         return;
       }
@@ -148,7 +153,9 @@ const Sidebar = ({
         // Batch Upscayl
         setDoubleUpscayl(false);
         const effectiveModel = useAdaptiveBatch ? "auto" : selectedModelId;
-        const effectiveMapping = useAdaptiveBatch ? batchModelMapping : undefined;
+        const effectiveMapping = useAdaptiveBatch
+          ? batchModelMapping
+          : undefined;
 
         window.electron.send<BatchUpscaylPayload>(
           ELECTRON_COMMANDS.FOLDER_UPSCAYL,

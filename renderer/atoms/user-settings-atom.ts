@@ -31,16 +31,25 @@ export const scaleAtom = atomWithStorage<string>("scale", "4");
 export const batchModeAtom = atom<boolean>(false);
 export const batchReportAtom = atom(null as BatchAnalysisReport | null);
 export const batchScanningAtom = atom<boolean>(false);
-export const useAdaptiveBatchAtom = atomWithStorage<boolean>("useAdaptiveBatch", true);
+// True when the user skipped Vision AI analysis to pick the upscale model manually
+export const batchAnalysisSkippedAtom = atom<boolean>(false);
+export const useAdaptiveBatchAtom = atomWithStorage<boolean>(
+  "useAdaptiveBatch",
+  true,
+);
 export const batchModelMappingAtom = atom({} as Record<string, string>);
 export const batchSelectedFilesAtom = atom<string[]>([]);
+// Filenames the user multi-selected in the image picker; applied once when the folder scan starts
+export const batchPreselectedFilesAtom = atom<string[]>([]);
 
 export interface BatchCurrentProcessing {
   currentImagePath: string;
   currentIndex: number;
   totalImages: number;
 }
-export const batchCurrentProcessingAtom = atom(null as BatchCurrentProcessing | null);
+export const batchCurrentProcessingAtom = atom(
+  null as BatchCurrentProcessing | null,
+);
 
 /**
  * The path to the last folder the user saved an image to.
@@ -51,7 +60,18 @@ export const savedOutputPathAtom = atomWithStorage<string | null>(
   null,
 );
 
-export const progressAtom = atom<string>("");
+// Single-image and batch runs keep separate progress so one can continue (or sit paused)
+// while the other tab is used. `progressAtom` / `progressInfoAtom` follow the active tab.
+export const singleProgressAtom = atom<string>("");
+export const batchProgressAtom = atom<string>("");
+
+export const progressAtom = atom(
+  (get) =>
+    get(batchModeAtom) ? get(batchProgressAtom) : get(singleProgressAtom),
+  (get, set, value: string) => {
+    set(get(batchModeAtom) ? batchProgressAtom : singleProgressAtom, value);
+  },
+);
 
 export interface ProgressInfo {
   percent: number;
@@ -77,7 +97,52 @@ export const initialProgressInfo: ProgressInfo = {
   thrashingMessage: "",
 };
 
-export const progressInfoAtom = atom<ProgressInfo>(initialProgressInfo);
+export const singleProgressInfoAtom = atom<ProgressInfo>(initialProgressInfo);
+export const batchProgressInfoAtom = atom<ProgressInfo>(initialProgressInfo);
+
+export const progressInfoAtom = atom(
+  (get) =>
+    get(batchModeAtom)
+      ? get(batchProgressInfoAtom)
+      : get(singleProgressInfoAtom),
+  (get, set, value: ProgressInfo | ((prev: ProgressInfo) => ProgressInfo)) => {
+    set(
+      get(batchModeAtom) ? batchProgressInfoAtom : singleProgressInfoAtom,
+      value,
+    );
+  },
+);
+
+export type BatchRunState =
+  | "idle"
+  | "running"
+  | "paused"
+  | "unloading"
+  | "unloaded";
+export interface BatchRunStatus {
+  state: BatchRunState;
+  done: number;
+  total: number;
+  folderPath?: string;
+  /** Where the running batch writes its outputs */
+  outputFolderPath?: string;
+}
+// Pushed from the main process; drives the Pause / Resume / Unload VRAM controls
+export const batchRunStatusAtom = atom<BatchRunStatus>({
+  state: "idle",
+  done: 0,
+  total: 0,
+});
+// Filenames in the chosen batch folder that already have an upscaled output
+export const batchUpscaledFilesAtom = atom<string[]>([]);
+// While a batch runs: the current image full-size, or the whole folder as thumbnails
+export const batchViewModeAtom = atom<"image" | "folder">("image");
+// Folder view: a finished image opened as a before/after comparison (null = thumbnail grid)
+export const batchCompareAtom = atom<{
+  filename: string;
+  original: string;
+  upscaled: string;
+} | null>(null);
 
 export const rememberOutputFolderAtom = atomWithStorage<boolean>(
   "rememberOutputFolder",
@@ -141,7 +206,4 @@ export const userStatsAtom = atomWithStorage("userStats", {
   lastUsedAt: 0,
 });
 
-export const copyMetadataAtom = atomWithStorage<boolean>(
-  "copyMetadata",
-  false,
-);
+export const copyMetadataAtom = atomWithStorage<boolean>("copyMetadata", false);

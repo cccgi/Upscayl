@@ -287,61 +287,109 @@ def run_spandrel_upscale(
 
     return (model, model_desc, dtype)
 
-def run_seedvr2_upscale(
-    input_path: str,
-    output_path: str,
-    dit_model: str,
-    resolution: Optional[int] = None,
-    target_scale: float = 4.0,
-    custom_width: Optional[int] = None,
-    color_correction: str = "lab",
-    vae_tiled: Optional[bool] = None
-):
-    global _active_subproc
-    import subprocess
+def seedvr2_target_res(input_path: str, target_scale: float, resolution: Optional[int] = None) -> int:
+    """Short-edge resolution SeedVR2 should synthesize at for this image."""
     from PIL import Image
 
-    seedvr_cli = r"D:\_krea2\custom_nodes\seedvr2_videoupscaler\inference_cli.py"
-    python_exe = sys.executable
+    if resolution is not None and resolution > 0:
+        return resolution
 
     # Read input dimensions to prevent catastrophic downscaling
     with Image.open(input_path) as in_im:
-        in_w, in_h = in_im.size
+        in_short = min(in_im.size)
 
-    in_short = min(in_w, in_h)
-
-    # Calculate optimal target short-edge resolution:
     # High-resolution DiT synthesis up to 2160p (4K short edge) provides pristine micro-details.
     # For target_res > 1080, BlockSwap (16 blocks) and VAE tiling keep VRAM strictly within 18GB without thrashing.
-    if resolution is None or resolution <= 0:
-        desired_res = int(round(in_short * target_scale))
-        if in_short >= 2160:
-            target_res = 2160
-        else:
-            target_res = min(2160, max(in_short, desired_res))
-    else:
-        target_res = resolution
+    if in_short >= 2160:
+        return 2160
+    desired_res = int(round(in_short * target_scale))
+    return min(2160, max(in_short, desired_res))
 
-    print(f"[SeedVR2 Engine] Input: {in_w}x{in_h} (short: {in_short}px) -> SeedVR2 DiT resolution: {target_res}px", file=sys.stderr, flush=True)
 
-    # Extract model basename if path given
+def _resolve_seedvr2_dit_name(dit_model: str) -> str:
     dit_name = os.path.basename(dit_model)
-    if not dit_name.endswith(".safetensors") and not dit_name.endswith(".gguf"):
-        # Match against known names
-        candidates = [
-            "seedvr2_ema_7b_fp16.safetensors",
-            "seedvr2_ema_3b_fp16.safetensors",
-            "seedvr2_ema_7b_sharp_fp16.safetensors",
-            "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
-        ]
-        matched = False
-        for c in candidates:
-            if dit_name.lower() in c.lower():
-                dit_name = c
-                matched = True
-                break
-        if not matched:
-            dit_name = "seedvr2_ema_7b_fp16.safetensors"
+    if dit_name.endswith(".safetensors") or dit_name.endswith(".gguf"):
+        return dit_name
+    # Match against known names
+    candidates = [
+        "seedvr2_ema_7b_fp16.safetensors",
+        "seedvr2_ema_3b_fp16.safetensors",
+        "seedvr2_ema_7b_sharp_fp16.safetensors",
+        "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
+    ]
+    for c in candidates:
+        if dit_name.lower() in c.lower():
+            return c
+    return "seedvr2_ema_7b_fp16.safetensors"
+
+
+def _seedvr2_postprocess(
+    input_path: str,
+    output_path: str,
+    target_scale: float,
+    custom_width: Optional[int],
+):
+    """Ensure final output matches requested custom_width or target_scale."""
+    from PIL import Image
+
+    if not os.path.exists(output_path):
+        return
+    with Image.open(input_path) as in_im:
+        in_w, in_h = in_im.size
+    with Image.open(output_path) as out_im:
+        out_im.load()
+        curr_w, curr_h = out_im.size
+        final_w, final_h = curr_w, curr_h
+        if custom_width and custom_width > 0:
+            final_w = custom_width
+            final_h = int(round(in_h * (custom_width / in_w)))
+        elif target_scale and target_scale > 1.0:
+            final_w = int(round(in_w * target_scale))
+            final_h = int(round(in_h * target_scale))
+            # Safety cap: prevent accidental gigapixel memory exhaustion
+            max_edge = 16384
+            if final_w > max_edge or final_h > max_edge:
+                scale_down = min(max_edge / final_w, max_edge / final_h)
+                final_w = int(round(final_w * scale_down))
+                final_h = int(round(final_h * scale_down))
+        if (curr_w, curr_h) != (final_w, final_h):
+            print(f"Post-resizing SeedVR2 output ({curr_w}x{curr_h}) to target ({final_w}x{final_h})...", file=sys.stderr, flush=True)
+            resized = out_im.resize((final_w, final_h), Image.Resampling.LANCZOS)
+        else:
+            resized = None
+    if resized is not None:
+        resized.save(output_path)
+
+
+def run_seedvr2_group(
+    pairs: list,
+    dit_model: str,
+    target_res: int,
+    target_scale: float = 4.0,
+    custom_width: Optional[int] = None,
+    color_correction: str = "lab",
+    vae_tiled: Optional[bool] = None,
+    on_start=None,
+    on_done=None,
+):
+    """
+    Upscale many images with ONE SeedVR2 process so the DiT/VAE weights are loaded once
+    and stay cached between images (instead of reloading per image).
+    `pairs` is a list of (input_path, output_path). on_start(in, out) fires before an
+    image begins and on_done(in, out) the moment its output is finalized.
+    """
+    global _active_subproc
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+
+    seedvr_cli = r"D:\_krea2\custom_nodes\seedvr2_videoupscaler\inference_cli.py"
+    python_exe = sys.executable
+    single = len(pairs) == 1
+
+    dit_name = _resolve_seedvr2_dit_name(dit_model)
+    print(f"[SeedVR2 Engine] {len(pairs)} image(s) with {dit_name} -> DiT resolution: {target_res}px", file=sys.stderr, flush=True)
 
     # Search for directory that actually holds this model file
     model_dirs = [
@@ -361,117 +409,157 @@ def run_seedvr2_upscale(
                 model_dir = md
                 break
 
-    cmd = [
-        python_exe,
-        seedvr_cli,
-        input_path,
-        "--output", output_path,
-        "--dit_model", dit_name,
-        "--resolution", str(target_res),
-        "--batch_size", "1",  # Crucial: 1-frame batch eliminates 3D temporal convolutions and duplicates
-        "--color_correction", color_correction,
-        "--output_format", "png"
-    ]
-    if model_dir:
-        cmd.extend(["--model_dir", model_dir])
-
-    if target_res > 1080:
-        cmd.extend([
-            "--blocks_to_swap", "16",
-            "--dit_offload_device", "cpu",
-            "--vae_encode_tiled",
-            "--vae_decode_tiled",
-            "--vae_encode_tile_size", "1024",
-            "--vae_encode_tile_overlap", "128",
-            "--vae_decode_tile_size", "1024",
-            "--vae_decode_tile_overlap", "128",
-        ])
-    elif vae_tiled:
-        cmd.extend([
-            "--vae_encode_tiled",
-            "--vae_decode_tiled",
-            "--vae_encode_tile_size", "1024",
-            "--vae_encode_tile_overlap", "128",
-            "--vae_decode_tile_size", "1024",
-            "--vae_decode_tile_overlap", "128",
-        ])
-
-    print(f"Launching SeedVR2: {' '.join(cmd)}", file=sys.stderr, flush=True)
-    log_progress(10.0)
-
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env
-    )
-    _active_subproc = proc
+    remaining = list(pairs)  # pairs not yet finalized, in processing order
+    by_stem = {Path(i).stem: (i, o) for i, o in pairs}
 
-    try:
-        for line in proc.stdout:
-            print(line, end="", file=sys.stderr, flush=True)
-            print(line, end="", file=sys.stdout, flush=True)
-            if "Phase 1:" in line:
-                log_progress(25.0)
-            elif "Phase 2:" in line:
-                log_progress(50.0)
-            elif "Phase 3:" in line:
-                log_progress(75.0)
-            elif "Phase 4:" in line:
-                log_progress(90.0)
+    def finalize(in_path: str, produced: str, out_path: str):
+        if not os.path.exists(produced):
+            return False
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        if os.path.abspath(produced) != os.path.abspath(out_path):
+            shutil.move(produced, out_path)
+        _seedvr2_postprocess(in_path, out_path, target_scale, custom_width)
+        remaining[:] = [p for p in remaining if p[0] != in_path]
+        if on_done:
+            on_done(in_path, out_path)
+        if remaining and on_start:
+            on_start(*remaining[0])
+        return True
 
-        proc.wait()
-    finally:
-        _active_subproc = None
-    if proc.returncode != 0:
-        raise RuntimeError(f"SeedVR2 exited with code {proc.returncode}")
+    def run_once(batch_pairs: list, use_cache: bool):
+        global _active_subproc
+        work_in = work_out = None
+        if single:
+            in_arg, out_arg = batch_pairs[0]
+        else:
+            # The CLI loads weights once per process when given a folder, so stage the group in one.
+            work_in = tempfile.mkdtemp(prefix="seedvr_in_")
+            work_out = tempfile.mkdtemp(prefix="seedvr_out_")
+            for in_path, _ in batch_pairs:
+                dst = os.path.join(work_in, os.path.basename(in_path))
+                try:
+                    os.link(in_path, dst)
+                except Exception:
+                    shutil.copy2(in_path, dst)
+            in_arg, out_arg = work_in, work_out
 
-    # SeedVR2 CLI saves to auto-generated path or output directory; ensure output_path has the file
-    out_dir = os.path.dirname(os.path.abspath(output_path))
-    input_stem = Path(input_path).stem
-    if not os.path.exists(output_path):
-        candidates = glob.glob(os.path.join(out_dir, f"{input_stem}*"))
-        if candidates:
-            newest = max(candidates, key=os.path.getmtime)
-            if newest != output_path:
-                import shutil
-                shutil.move(newest, output_path)
+        cmd = [
+            python_exe,
+            seedvr_cli,
+            in_arg,
+            "--output", out_arg,
+            "--dit_model", dit_name,
+            "--resolution", str(target_res),
+            "--batch_size", "1",  # Crucial: 1-frame batch eliminates 3D temporal convolutions and duplicates
+            "--color_correction", color_correction,
+            "--output_format", "png"
+        ]
+        if model_dir:
+            cmd.extend(["--model_dir", model_dir])
 
-    # Post-process dimensions if needed:
-    # Ensure final output matches requested custom_width or target_scale
-    if os.path.exists(output_path):
-        with Image.open(output_path) as out_im:
-            curr_w, curr_h = out_im.size
-            need_resize = False
-            final_w, final_h = curr_w, curr_h
-            if custom_width and custom_width > 0:
-                final_w = custom_width
-                final_h = int(round(in_h * (custom_width / in_w)))
-                need_resize = (curr_w != final_w or curr_h != final_h)
-            elif target_scale and target_scale > 1.0:
-                final_w = int(round(in_w * target_scale))
-                final_h = int(round(in_h * target_scale))
-                # Safety cap: prevent accidental gigapixel memory exhaustion
-                max_edge = 16384
-                if final_w > max_edge or final_h > max_edge:
-                    scale_down = min(max_edge / final_w, max_edge / final_h)
-                    final_w = int(round(final_w * scale_down))
-                    final_h = int(round(final_h * scale_down))
-                need_resize = (curr_w != final_w or curr_h != final_h)
+        if target_res > 1080:
+            cmd.extend(["--blocks_to_swap", "16"])
+        if target_res > 1080 or use_cache:
+            cmd.extend(["--dit_offload_device", "cpu"])
+        if use_cache:
+            cmd.extend(["--vae_offload_device", "cpu", "--cache_dit", "--cache_vae"])
+        if target_res > 1080 or vae_tiled:
+            cmd.extend([
+                "--vae_encode_tiled",
+                "--vae_decode_tiled",
+                "--vae_encode_tile_size", "1024",
+                "--vae_encode_tile_overlap", "128",
+                "--vae_decode_tile_size", "1024",
+                "--vae_decode_tile_overlap", "128",
+            ])
 
-            if need_resize:
-                print(f"Post-resizing SeedVR2 output ({curr_w}x{curr_h}) to target ({final_w}x{final_h})...", file=sys.stderr, flush=True)
-                out_im = out_im.resize((final_w, final_h), Image.Resampling.LANCZOS)
-                out_im.save(output_path)
+        print(f"Launching SeedVR2: {' '.join(cmd)}", file=sys.stderr, flush=True)
+        if single:
+            log_progress(10.0)
 
-    log_progress(100.0)
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env
+        )
+        _active_subproc = proc
+
+        try:
+            for line in proc.stdout:
+                print(line, end="", file=sys.stderr, flush=True)
+                print(line, end="", file=sys.stdout, flush=True)
+                if single:
+                    if "Phase 1:" in line:
+                        log_progress(25.0)
+                    elif "Phase 2:" in line:
+                        log_progress(50.0)
+                    elif "Phase 3:" in line:
+                        log_progress(75.0)
+                    elif "Phase 4:" in line:
+                        log_progress(90.0)
+                    continue
+                m = re.search(r"Output saved to:\s*(.+?)\s*$", line)
+                if m:
+                    produced = m.group(1).strip()
+                    hit = by_stem.get(Path(produced).stem)
+                    if hit and hit in remaining:
+                        finalize(hit[0], produced, hit[1])
+            proc.wait()
+        finally:
+            _active_subproc = None
+            returncode = proc.returncode
+
+        if work_out:
+            # Pick up anything the log parser missed
+            for in_path, out_path in list(batch_pairs):
+                if (in_path, out_path) in remaining:
+                    finalize(in_path, os.path.join(work_out, Path(in_path).stem + ".png"), out_path)
+            shutil.rmtree(work_in, ignore_errors=True)
+            shutil.rmtree(work_out, ignore_errors=True)
+        return returncode
+
+    if single:
+        in_path, out_path = pairs[0]
+        if on_start:
+            on_start(in_path, out_path)
+        rc = run_once(pairs, use_cache=False)
+        if rc != 0:
+            raise RuntimeError(f"SeedVR2 exited with code {rc}")
+        if not os.path.exists(out_path):
+            # CLI may have saved to an auto-generated path next to the output
+            out_dir = os.path.dirname(os.path.abspath(out_path))
+            candidates = glob.glob(os.path.join(out_dir, f"{Path(in_path).stem}*"))
+            if candidates:
+                newest = max(candidates, key=os.path.getmtime)
+                if newest != out_path:
+                    shutil.move(newest, out_path)
+        remaining.clear()
+        _seedvr2_postprocess(in_path, out_path, target_scale, custom_width)
+        if on_done:
+            on_done(in_path, out_path)
+        log_progress(100.0)
+        return
+
+    if on_start:
+        on_start(*remaining[0])
+    rc = run_once(list(remaining), use_cache=True)
+    if rc != 0 and remaining:
+        # Weight caching may be unsupported with this config; retry the unfinished images uncached.
+        print("SeedVR2 weight-cached run did not complete; retrying remaining images without caching...", file=sys.stderr, flush=True)
+        if on_start:
+            on_start(*remaining[0])
+        rc = run_once(list(remaining), use_cache=False)
+    if rc != 0 or remaining:
+        raise RuntimeError(f"SeedVR2 exited with code {rc} ({len(remaining)} image(s) unfinished)")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Upscayl Modern Python Engine")
@@ -490,6 +578,8 @@ def main():
     parser.add_argument("--color_correction", default="wavelet_adaptive", help="Color correction for SeedVR2 (default: wavelet_adaptive)")
     parser.add_argument("--model_mapping", default=None, help="JSON file mapping filenames to specific models")
     parser.add_argument("--selected_files", default=None, help="JSON file containing array of selected filenames to include in batch")
+    parser.add_argument("--progress_offset", type=int, default=0, help="Images already finished before this run (resumed batch)")
+    parser.add_argument("--progress_total", type=int, default=0, help="Total images in the whole batch (resumed batch)")
 
     args = parser.parse_args()
 
@@ -563,9 +653,12 @@ def main():
         return
     spandrel_model_cache = {}  # Cache loaded models on GPU to avoid reloading weights repeatedly
 
-    for idx, (in_file, out_file) in enumerate(inputs):
+    # Resolve the model for every image up front so images sharing a model can be processed
+    # together: each model's weights are loaded once, kept resident for its whole group, and
+    # released only when the batch moves on to a different model.
+    assignments = []  # (in_file, out_file, model)
+    for in_file, out_file in inputs:
         in_stem = Path(in_file).name
-        # Resolve model for this specific image:
         assigned_model = (
             model_mapping.get(in_stem)
             or model_mapping.get(in_file)
@@ -579,57 +672,101 @@ def main():
                 assigned_model = clf.get("suggestedModel", "4xRealWebPhoto_v4_dat2")
             except Exception:
                 assigned_model = "4xRealWebPhoto_v4_dat2"
+        assignments.append((in_file, out_file, assigned_model))
 
+    groups = {}  # model -> [(in_file, out_file)], insertion-ordered by first appearance
+    for in_file, out_file, model in assignments:
+        groups.setdefault(model, []).append((in_file, out_file))
+    if len(groups) > 1:
+        summary = ", ".join(f"{m} x{len(v)}" for m, v in groups.items())
+        print(f"Batch grouped by model: {summary}", file=sys.stderr, flush=True)
+
+    # A resumed batch reports progress against the original total, not just what is left
+    completed = max(0, args.progress_offset)
+    total_images = max(total_images + completed, args.progress_total)
+    current_model = {"name": None}
+
+    def on_start(in_file, out_file):
+        n = completed + 1
+        in_stem = Path(in_file).name
         # Emit structured protocol line for Electron frontend
-        print(f"BATCH_CURRENT_IMAGE:{in_file}|{idx+1}|{total_images}", file=sys.stdout, flush=True)
-        print(f"BATCH_CURRENT_IMAGE:{in_file}|{idx+1}|{total_images}", file=sys.stderr, flush=True)
-        print(f"[{idx+1}/{total_images}] Processing {in_stem} with model '{assigned_model}'", file=sys.stdout, flush=True)
-        print(f"[{idx+1}/{total_images}] Processing {in_file} -> {out_file}", file=sys.stderr, flush=True)
+        print(f"BATCH_CURRENT_IMAGE:{in_file}|{n}|{total_images}", file=sys.stdout, flush=True)
+        print(f"BATCH_CURRENT_IMAGE:{in_file}|{n}|{total_images}", file=sys.stderr, flush=True)
+        print(f"[{n}/{total_images}] Processing {in_stem} with model '{current_model['name']}'", file=sys.stdout, flush=True)
+        print(f"[{n}/{total_images}] Processing {in_file} -> {out_file}", file=sys.stderr, flush=True)
 
-        is_seedvr = "seedvr" in assigned_model.lower() or "seed" in assigned_model.lower()
-
-        if is_seedvr:
-            res = int(args.resolution) if args.resolution and args.resolution.isdigit() else None
-            run_seedvr2_upscale(
-                input_path=in_file,
-                output_path=out_file,
-                dit_model=assigned_model,
-                resolution=res,
-                target_scale=target_scale,
-                custom_width=custom_w,
-                color_correction=args.color_correction
-            )
-        else:
-            model_file = find_model_file(assigned_model, search_dirs)
-            if not model_file:
-                raise FileNotFoundError(f"Could not locate model '{assigned_model}' in search paths.")
-            
-            cached_tuple = spandrel_model_cache.get(model_file)
-            loaded_tuple = run_spandrel_upscale(
-                input_path=in_file,
-                output_path=out_file,
-                model_path=model_file,
-                target_scale=target_scale,
-                custom_width=custom_w,
-                tile_size=tile_sz,
-                cached_model_tuple=cached_tuple
-            )
-            if cached_tuple is None and model_file:
-                spandrel_model_cache[model_file] = loaded_tuple
-
-        # Report batch progress
-        batch_pct = ((idx + 1) / total_images) * 100.0
-        print(f"BATCH_IMAGE_DONE:{out_file}|{idx+1}|{total_images}", file=sys.stdout, flush=True)
+    def on_done(in_file, out_file):
+        nonlocal completed
+        completed += 1
+        print(f"BATCH_IMAGE_DONE:{out_file}|{completed}|{total_images}", file=sys.stdout, flush=True)
         print("Successful", file=sys.stdout, flush=True)
-        log_progress(batch_pct)
+        log_progress((completed / total_images) * 100.0)
 
-        # Clear PyTorch caching allocator between batch items to prevent VRAM fragmentation
+    def release_gpu():
+        spandrel_model_cache.clear()
         try:
+            import gc
+            gc.collect()
             import torch
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
         except Exception:
             pass
+
+    for assigned_model, group in groups.items():
+        current_model["name"] = assigned_model
+        is_seedvr = "seedvr" in assigned_model.lower() or "seed" in assigned_model.lower()
+
+        if is_seedvr:
+            release_gpu()  # SeedVR2 runs in its own process; free any resident Spandrel weights first
+            fixed_res = int(args.resolution) if args.resolution and args.resolution.isdigit() else None
+            # One SeedVR2 process per (model, resolution) bucket keeps the weights loaded across images.
+            buckets = {}
+            for in_file, out_file in group:
+                res = seedvr2_target_res(in_file, target_scale, fixed_res)
+                buckets.setdefault(res, []).append((in_file, out_file))
+            for res, pairs in buckets.items():
+                run_seedvr2_group(
+                    pairs,
+                    dit_model=assigned_model,
+                    target_res=res,
+                    target_scale=target_scale,
+                    custom_width=custom_w,
+                    color_correction=args.color_correction,
+                    on_start=on_start,
+                    on_done=on_done,
+                )
+        else:
+            model_file = find_model_file(assigned_model, search_dirs)
+            if not model_file:
+                raise FileNotFoundError(f"Could not locate model '{assigned_model}' in search paths.")
+
+            # Free the previous group's weights before loading the next model
+            if model_file not in spandrel_model_cache:
+                release_gpu()
+
+            for in_file, out_file in group:
+                on_start(in_file, out_file)
+                loaded_tuple = run_spandrel_upscale(
+                    input_path=in_file,
+                    output_path=out_file,
+                    model_path=model_file,
+                    target_scale=target_scale,
+                    custom_width=custom_w,
+                    tile_size=tile_sz,
+                    cached_model_tuple=spandrel_model_cache.get(model_file)
+                )
+                spandrel_model_cache[model_file] = loaded_tuple
+                on_done(in_file, out_file)
+
+                # Clear PyTorch caching allocator between images to prevent VRAM fragmentation
+                # (does not unload the resident model weights)
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
 
     log_progress(100.0)
 

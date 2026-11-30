@@ -13,6 +13,7 @@ export interface BatchAnalysisItem {
   width?: number;
   height?: number;
   resolution?: string;
+  pending?: boolean;
 }
 
 export interface BatchAnalysisReport {
@@ -26,6 +27,8 @@ export interface BatchAnalysisReport {
   items: BatchAnalysisItem[];
   modelCounts: Record<string, number>;
   categoryCounts: Record<string, number>;
+  scanning?: boolean;
+  scannedCount?: number;
 }
 
 export type ImageUpscaylPayload = {

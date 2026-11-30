@@ -31,6 +31,16 @@ const ELECTRON_COMMANDS = {
   PASTE_IMAGE_SAVE_SUCCESS: "Clipboard Image saved successfully",
   PASTE_IMAGE_SAVE_ERROR: "Clipboard Image save failed",
   BATCH_CURRENT_IMAGE: "batch-current-image",
+  BATCH_STATE: "batch-state",
+  GET_BATCH_STATUS: "get-batch-status",
+  BATCH_STOPPED: "batch-stopped",
+  BATCH_PAUSE: "batch-pause",
+  BATCH_RESUME: "batch-resume",
+  BATCH_UNLOAD: "batch-unload-vram",
+  STOP_BATCH: "stop-batch",
+  FIND_UPSCALED_FILES: "find-upscaled-files",
+  FIND_UPSCALED_OUTPUT: "find-upscaled-output",
+  LIST_DIRECTORY: "list-directory",
 } as const;
 
 export { ELECTRON_COMMANDS };

@@ -196,6 +196,8 @@ export const getBatchArguments = ({
   compression,
   tileSize,
   ttaMode,
+  progressOffset,
+  progressTotal,
 }: {
   inputDir: string;
   outputDir: string;
@@ -203,6 +205,9 @@ export const getBatchArguments = ({
   model: string;
   modelMappingPath?: string;
   selectedFilesPath?: string;
+  /** Resumed batches: images already finished and the whole batch's size */
+  progressOffset?: number;
+  progressTotal?: number;
   gpuId: string;
   saveImageAs: ImageFormat;
   scale: string;
@@ -253,5 +258,10 @@ export const getBatchArguments = ({
     tileSize ? tileSize.toString() : "",
     // TTA MODE
     ttaMode ? "-x" : "",
+    // RESUME PROGRESS
+    progressOffset ? "--progress_offset" : "",
+    progressOffset ? progressOffset.toString() : "",
+    progressTotal ? "--progress_total" : "",
+    progressTotal ? progressTotal.toString() : "",
   ];
 };

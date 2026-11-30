@@ -14,6 +14,8 @@ import {
   batchScanningAtom,
   useAdaptiveBatchAtom,
   batchCurrentProcessingAtom,
+  batchViewModeAtom,
+  batchCompareAtom,
 } from "../../atoms/user-settings-atom";
 import { useToast } from "@/components/ui/use-toast";
 import { sanitizePath } from "@common/sanitize-path";
@@ -30,6 +32,8 @@ import ImageViewer from "./image-viewer";
 import useTranslation from "../hooks/use-translation";
 import SliderView from "./slider-view";
 import BatchGalleryView from "./batch-gallery-view";
+import BatchProgressGrid from "./batch-progress-grid";
+import BatchCompareView from "./batch-compare-view";
 import { CheckCircle2, Folder, Layers, Sparkles } from "lucide-react";
 
 type MainContentProps = {
@@ -76,6 +80,8 @@ const MainContent = ({
   const batchScanning = useAtomValue(batchScanningAtom);
   const useAdaptiveBatch = useAtomValue(useAdaptiveBatchAtom);
   const batchCurrentProcessing = useAtomValue(batchCurrentProcessingAtom);
+  const batchViewMode = useAtomValue(batchViewModeAtom);
+  const batchCompare = useAtomValue(batchCompareAtom);
 
   const viewType = useAtomValue(viewTypeAtom);
   const lensSize = useAtomValue(lensSizeAtom);
@@ -88,6 +94,8 @@ const MainContent = ({
   );
 
   const showInformationCard = useMemo(() => {
+    // Never show the "select a file/folder" hint over a run that is in progress
+    if (progress.length > 0) return false;
     if (!batchMode) {
       return imagePath.length === 0 && upscaledImagePath.length === 0;
     } else {
@@ -96,6 +104,7 @@ const MainContent = ({
       );
     }
   }, [
+    progress,
     batchMode,
     imagePath,
     upscaledImagePath,
@@ -286,8 +295,8 @@ const MainContent = ({
         progress.length > 0
           ? undefined
           : batchMode
-          ? selectFolderHandler
-          : selectImageHandler
+            ? selectFolderHandler
+            : selectImageHandler
       }
     >
       <MacTitlebarDragRegion />
@@ -304,13 +313,32 @@ const MainContent = ({
       />
 
       {/* SHOW SELECTED IMAGE (SINGLE MODE) OR CURRENT IMAGE BEING UPSCALE IN BATCH */}
-      {((!batchMode && upscaledImagePath.length === 0 && imagePath.length > 0) ||
-        (batchMode && progress.length > 0 && batchCurrentProcessing?.currentImagePath)) && (
+      {((!batchMode &&
+        upscaledImagePath.length === 0 &&
+        imagePath.length > 0) ||
+        (batchMode &&
+          batchViewMode === "image" &&
+          progress.length > 0 &&
+          batchCurrentProcessing?.currentImagePath)) && (
         <ImageViewer
-          imagePath={batchMode ? batchCurrentProcessing!.currentImagePath : imagePath}
+          imagePath={
+            batchMode ? batchCurrentProcessing!.currentImagePath : imagePath
+          }
           setDimensions={setDimensions}
         />
       )}
+
+      {/* WHOLE-FOLDER THUMBNAIL VIEW OF THE RUNNING BATCH */}
+      {batchMode &&
+        batchViewMode === "folder" &&
+        progress.length > 0 &&
+        upscaledBatchFolderPath.length === 0 && <BatchProgressGrid />}
+
+      {/* BEFORE / AFTER OF A FINISHED IMAGE OPENED FROM THE FOLDER VIEW */}
+      {batchMode &&
+        batchViewMode === "folder" &&
+        progress.length > 0 &&
+        batchCompare && <BatchCompareView />}
 
       {/* UPSCALE IN PROGRESS OVERLAY & FLOATING HUD CARD */}
       {progress.length > 0 &&
@@ -328,9 +356,7 @@ const MainContent = ({
       {batchMode &&
         progress.length === 0 &&
         upscaledBatchFolderPath.length === 0 &&
-        batchFolderPath.length > 0 && (
-          <BatchGalleryView />
-        )}
+        batchFolderPath.length > 0 && <BatchGalleryView />}
 
       {/* BATCH UPSCALE DONE INFO */}
       {batchMode && upscaledBatchFolderPath.length > 0 && (

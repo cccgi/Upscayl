@@ -35,6 +35,10 @@ yarn-error.log*
 .env.test.local
 .env.production.local
 
+# remote engine job folders and Python cache (remote-engine/server.py)
+/remote-engine/jobs/
+/remote-engine/__pycache__/
+
 # vercel
 .vercel
 

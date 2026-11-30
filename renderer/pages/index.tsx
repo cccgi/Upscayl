@@ -1,18 +1,21 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ELECTRON_COMMANDS } from "@common/electron-commands";
 import { useAtomValue, useSetAtom } from "jotai";
 import { customModelIdsAtom } from "../atoms/models-list-atom";
 import {
   batchModeAtom,
   savedOutputPathAtom,
-  progressAtom,
-  progressInfoAtom,
+  singleProgressAtom,
+  batchProgressAtom,
+  singleProgressInfoAtom,
+  batchProgressInfoAtom,
+  batchRunStatusAtom,
   initialProgressInfo,
   rememberOutputFolderAtom,
   userStatsAtom,
   batchCurrentProcessingAtom,
-  batchSelectedFilesAtom,
+  batchPreselectedFilesAtom,
 } from "../atoms/user-settings-atom";
 import useLogger from "../components/hooks/use-logger";
 import { useToast } from "@/components/ui/use-toast";
@@ -26,6 +29,7 @@ import { FEATURE_FLAGS } from "@common/feature-flags";
 import { ImageFormat, VALID_IMAGE_FORMATS } from "@/lib/valid-formats";
 import { initCustomModels } from "@/components/hooks/use-custom-models";
 import { OnboardingDialog } from "@/components/main-content/onboarding-dialog";
+import FolderBrowserDialog from "@/components/main-content/folder-browser-dialog";
 import useSystemInfo from "@/components/hooks/use-system-info";
 
 const Home = () => {
@@ -46,12 +50,18 @@ const Home = () => {
   const setOutputPath = useSetAtom(savedOutputPathAtom);
   const rememberOutputFolder = useAtomValue(rememberOutputFolderAtom);
   const batchMode = useAtomValue(batchModeAtom);
+  const setBatchMode = useSetAtom(batchModeAtom);
+  const batchModeRef = useRef(batchMode);
+  batchModeRef.current = batchMode;
   const [batchFolderPath, setBatchFolderPath] = useState("");
   const [upscaledBatchFolderPath, setUpscaledBatchFolderPath] = useState("");
-  const setProgress = useSetAtom(progressAtom);
-  const setProgressInfo = useSetAtom(progressInfoAtom);
+  const setSingleProgress = useSetAtom(singleProgressAtom);
+  const setBatchProgress = useSetAtom(batchProgressAtom);
+  const setSingleProgressInfo = useSetAtom(singleProgressInfoAtom);
+  const setBatchProgressInfo = useSetAtom(batchProgressInfoAtom);
+  const setBatchRunStatus = useSetAtom(batchRunStatusAtom);
   const setBatchCurrentProcessing = useSetAtom(batchCurrentProcessingAtom);
-  const setBatchSelectedFiles = useSetAtom(batchSelectedFilesAtom);
+  const setBatchPreselectedFiles = useSetAtom(batchPreselectedFilesAtom);
   const [doubleUpscaylCounter, setDoubleUpscaylCounter] = useState(0);
   const setModelIds = useSetAtom(customModelIdsAtom);
   const setUserStats = useSetAtom(userStatsAtom);
@@ -72,20 +82,17 @@ const Home = () => {
     validateImagePath(path);
   };
 
-  const selectFolderHandler = async () => {
-    const result = await window.electron.invoke(ELECTRON_COMMANDS.SELECT_FOLDER);
-    if (result !== null) {
-      const folderPath = typeof result === "string" ? result : result?.folder;
-      logit("🖼 Selected Folder Path: ", folderPath);
-      setBatchFolderPath(folderPath);
-      if (!rememberOutputFolder) {
-        setOutputPath(folderPath);
-      }
-      if (typeof result === "object" && result?.selectedFiles && result.selectedFiles.length > 1) {
-        setBatchSelectedFiles(result.selectedFiles);
-      }
-    } else {
-      logit("🚫 Folder selection cancelled");
+  // In-app browser (thumbnails + an Open button for the folder itself)
+  const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const selectFolderHandler = async () => setFolderBrowserOpen(true);
+
+  const confirmBatchFolder = (folderPath: string, selectedFiles: string[]) => {
+    logit("🖼 Selected Folder Path: ", folderPath);
+    setFolderBrowserOpen(false);
+    setBatchPreselectedFiles(selectedFiles);
+    setBatchFolderPath(folderPath);
+    if (!rememberOutputFolder) {
+      setOutputPath(folderPath);
     }
   };
 
@@ -107,8 +114,15 @@ const Home = () => {
   };
 
   // Helper to parse detailed engine progress
-  const processProgressData = (data: string) => {
+  const processProgressData = (
+    data: string,
+    target: "single" | "batch" = "single",
+  ) => {
     if (!data) return;
+    const setProgress =
+      target === "batch" ? setBatchProgress : setSingleProgress;
+    const setProgressInfo =
+      target === "batch" ? setBatchProgressInfo : setSingleProgressInfo;
     const trimmed = data.trim();
 
     setProgressInfo((prev) => {
@@ -132,7 +146,8 @@ const Home = () => {
         trimmed.toLowerCase().includes("paging active")
       ) {
         next.isThrashing = true;
-        next.thrashingMessage = "VRAM memory thrashing detected (PCIe paging active). Upscaling is significantly slower than normal.";
+        next.thrashingMessage =
+          "VRAM memory thrashing detected (PCIe paging active). Upscaling is significantly slower than normal.";
       }
 
       // Phase identification
@@ -152,7 +167,8 @@ const Home = () => {
       ) {
         next.phaseIndex = 2;
         next.phaseName = "Phase 2/4: DiT Diffusion Super-Resolution";
-        next.phaseDesc = "Synthesizing fine facial features, micro-pores & textures";
+        next.phaseDesc =
+          "Synthesizing fine facial features, micro-pores & textures";
         next.detailMessage = trimmed;
       } else if (
         trimmed.includes("Phase 3:") ||
@@ -161,7 +177,8 @@ const Home = () => {
       ) {
         next.phaseIndex = 3;
         next.phaseName = "Phase 3/4: High-Fidelity Decoding";
-        next.phaseDesc = "Decoding latent tokens into full-resolution RGB image";
+        next.phaseDesc =
+          "Decoding latent tokens into full-resolution RGB image";
         next.detailMessage = trimmed;
       } else if (
         trimmed.includes("Phase 4:") ||
@@ -170,7 +187,8 @@ const Home = () => {
       ) {
         next.phaseIndex = 4;
         next.phaseName = "Phase 4/4: Color Harmonization";
-        next.phaseDesc = "Matching perceptual LAB color balance & post-processing";
+        next.phaseDesc =
+          "Matching perceptual LAB color balance & post-processing";
         next.detailMessage = trimmed;
       } else if (
         trimmed.toLowerCase().includes("tiled inference") ||
@@ -178,7 +196,8 @@ const Home = () => {
       ) {
         next.phaseIndex = 2;
         next.phaseName = "Tiled Transformer Inference";
-        next.phaseDesc = "Processing high-res patches with Hann-cosine feathering";
+        next.phaseDesc =
+          "Processing high-res patches with Hann-cosine feathering";
         next.detailMessage = trimmed;
       } else if (
         trimmed.toLowerCase().includes("loading model") ||
@@ -213,9 +232,45 @@ const Home = () => {
     }
   };
 
+  type BatchStatusPayload = {
+    state: "idle" | "running" | "paused" | "unloading" | "unloaded";
+    done: number;
+    total: number;
+    folderPath?: string;
+    outputFolderPath?: string;
+  };
+
+  const applyBatchStatus = (status: BatchStatusPayload, restoring: boolean) => {
+    setBatchRunStatus(status);
+    if (status.state === "idle") return;
+    // A reloaded window re-attaches to a batch that kept running (or was restored after a restart)
+    if (status.folderPath) {
+      setBatchFolderPath((prev) => prev || status.folderPath!);
+    }
+    if (restoring) {
+      setBatchMode(true);
+      // Show the batch card (paused) so it can be resumed with one click
+      setBatchProgress((prev) => prev || "Paused");
+      setBatchCurrentProcessing(
+        (prev) =>
+          prev ?? {
+            currentImagePath: "",
+            currentIndex: Math.min(status.done + 1, status.total),
+            totalImages: status.total,
+          },
+      );
+    }
+  };
+
   // ELECTRON EVENT LISTENERS
   useEffect(() => {
-    const handleErrors = (data: string) => {
+    const handleErrors = (
+      data: string,
+      target: "single" | "batch" = "single",
+    ) => {
+      // Batch logs are verbose (e.g. SeedVR2 prints "tile size" lines during normal work), so text
+      // matching must never reset a running batch. Real batch failures arrive as UPSCAYL_ERROR.
+      if (target === "batch") return;
       if (data.includes("Invalid GPU")) {
         toast({
           title: t("ERRORS.GPU_ERROR.TITLE"),
@@ -238,9 +293,9 @@ const Home = () => {
             </div>
           ),
         });
-        resetImagePaths();
+        resetFor(target);
       } else if (data.includes("write") || data.includes("read")) {
-        if (batchMode) return;
+        if (target === "batch") return;
         toast({
           title: t("ERRORS.READ_WRITE_ERROR.TITLE"),
           description: t("ERRORS.READ_WRITE_ERROR.DESCRIPTION", { data }),
@@ -262,19 +317,19 @@ const Home = () => {
             </div>
           ),
         });
-        resetImagePaths();
+        resetFor(target);
       } else if (data.includes("tile size")) {
         toast({
           title: t("ERRORS.TILE_SIZE_ERROR.TITLE"),
           description: t("ERRORS.TILE_SIZE_ERROR.DESCRIPTION", { data }),
         });
-        resetImagePaths();
+        resetFor(target);
       } else if (data.includes("uncaughtException")) {
         toast({
           title: t("ERRORS.EXCEPTION_ERROR.TITLE"),
           description: t("ERRORS.EXCEPTION_ERROR.DESCRIPTION"),
         });
-        resetImagePaths();
+        resetFor(target);
       }
     };
 
@@ -287,7 +342,10 @@ const Home = () => {
     window.electron.on(
       ELECTRON_COMMANDS.SCALING_AND_CONVERTING,
       (_, data: string) => {
-        setProgress(t("APP.PROGRESS.PROCESSING_TITLE"));
+        // Only touch a run that is actually in progress
+        const processing = t("APP.PROGRESS.PROCESSING_TITLE");
+        setSingleProgress((prev) => (prev ? processing : prev));
+        setBatchProgress((prev) => (prev ? processing : prev));
       },
     );
 
@@ -313,15 +371,15 @@ const Home = () => {
         title: t("ERRORS.GENERIC_ERROR.TITLE"),
         description: data,
       });
-      resetImagePaths();
+      resetFor(data.startsWith("Error upscaling images!") ? "batch" : "single");
     });
 
     // UPSCAYL PROGRESS
     window.electron.on(
       ELECTRON_COMMANDS.UPSCAYL_PROGRESS,
       (_, data: string) => {
-        processProgressData(data);
-        handleErrors(data);
+        processProgressData(data, "single");
+        handleErrors(data, "single");
         logit(`🚧 UPSCAYL_PROGRESS: `, data);
       },
     );
@@ -330,8 +388,8 @@ const Home = () => {
     window.electron.on(
       ELECTRON_COMMANDS.FOLDER_UPSCAYL_PROGRESS,
       (_, data: string) => {
-        processProgressData(data);
-        handleErrors(data);
+        processProgressData(data, "batch");
+        handleErrors(data, "batch");
         logit(`🚧 FOLDER_UPSCAYL_PROGRESS: `, data);
       },
     );
@@ -343,16 +401,16 @@ const Home = () => {
         if (data.includes("0.00%")) {
           setDoubleUpscaylCounter((prev) => prev + 1);
         }
-        processProgressData(data);
-        handleErrors(data);
+        processProgressData(data, "single");
+        handleErrors(data, "single");
         logit(`🚧 DOUBLE_UPSCAYL_PROGRESS: `, data);
       },
     );
 
     // UPSCAYL DONE
     window.electron.on(ELECTRON_COMMANDS.UPSCAYL_DONE, (_, data: string) => {
-      setProgress("");
-      setProgressInfo(initialProgressInfo);
+      setSingleProgress("");
+      setSingleProgressInfo(initialProgressInfo);
       setUpscaledImagePath(data);
       setUserStats((prev) => ({
         ...prev,
@@ -379,8 +437,11 @@ const Home = () => {
       ) => {
         setBatchCurrentProcessing(payload);
         if (payload?.currentImagePath) {
-          const filename = payload.currentImagePath.replace(/\\/g, "/").split("/").pop();
-          setProgressInfo((prev) => ({
+          const filename = payload.currentImagePath
+            .replace(/\\/g, "/")
+            .split("/")
+            .pop();
+          setBatchProgressInfo((prev) => ({
             ...prev,
             detailMessage: `[${payload.currentIndex}/${payload.totalImages}] Processing ${filename}`,
           }));
@@ -392,8 +453,8 @@ const Home = () => {
     window.electron.on(
       ELECTRON_COMMANDS.FOLDER_UPSCAYL_DONE,
       (_, data: string) => {
-        setProgress("");
-        setProgressInfo(initialProgressInfo);
+        setBatchProgress("");
+        setBatchProgressInfo(initialProgressInfo);
         setBatchCurrentProcessing(null);
         setUpscaledBatchFolderPath(data);
         logit(`💯 FOLDER_UPSCAYL_DONE: `, data);
@@ -412,8 +473,8 @@ const Home = () => {
     window.electron.on(
       ELECTRON_COMMANDS.DOUBLE_UPSCAYL_DONE,
       (_, data: string) => {
-        setProgress("");
-        setProgressInfo(initialProgressInfo);
+        setSingleProgress("");
+        setSingleProgressInfo(initialProgressInfo);
         setTimeout(() => setUpscaledImagePath(data), 500);
         setDoubleUpscaylCounter(0);
         logit(`💯 DOUBLE_UPSCAYL_DONE: `, data);
@@ -427,6 +488,25 @@ const Home = () => {
         }));
       },
     );
+
+    // BATCH RUN STATE (running / paused / VRAM unloaded)
+    window.electron.on(
+      ELECTRON_COMMANDS.BATCH_STATE,
+      (_, status: BatchStatusPayload) => applyBatchStatus(status, false),
+    );
+
+    // On launch / reload, ask whether a batch is running or was restored from an interruption
+    window.electron
+      .invoke(ELECTRON_COMMANDS.GET_BATCH_STATUS, undefined)
+      .then((status: BatchStatusPayload) => {
+        if (status) applyBatchStatus(status, true);
+      })
+      .catch(() => {});
+
+    // BATCH STOPPED FROM THE MAIN PROCESS
+    window.electron.on(ELECTRON_COMMANDS.BATCH_STOPPED, () => {
+      resetBatch();
+    });
 
     // CUSTOM FOLDER LISTENER
     window.electron.on(
@@ -450,20 +530,34 @@ const Home = () => {
   }, [systemInfo]);
 
   // HANDLERS
-  const resetImagePaths = () => {
-    logit("🔄 Resetting image paths");
+  const resetSingle = () => {
+    logit("🔄 Resetting single image state");
     setDimensions({
       width: null,
       height: null,
     });
-    setProgress("");
-    setProgressInfo(initialProgressInfo);
-    setBatchCurrentProcessing(null);
+    setSingleProgress("");
+    setSingleProgressInfo(initialProgressInfo);
     setImagePath("");
     setUpscaledImagePath("");
+  };
+
+  const resetBatch = () => {
+    logit("🔄 Resetting batch state");
+    setBatchProgress("");
+    setBatchProgressInfo(initialProgressInfo);
+    setBatchCurrentProcessing(null);
+    setBatchRunStatus({ state: "idle", done: 0, total: 0 });
     setBatchFolderPath("");
     setUpscaledBatchFolderPath("");
   };
+
+  const resetFor = (target: "single" | "batch") =>
+    target === "batch" ? resetBatch() : resetSingle();
+
+  // Resets only the tab that is currently showing; the other tab's run is left alone
+  const resetImagePaths = () =>
+    resetFor(batchModeRef.current ? "batch" : "single");
 
   if (isLoading) {
     return (
@@ -499,6 +593,11 @@ const Home = () => {
         setDimensions={setDimensions}
       />
       <OnboardingDialog />
+      <FolderBrowserDialog
+        open={folderBrowserOpen}
+        onClose={() => setFolderBrowserOpen(false)}
+        onConfirm={confirmBatchFolder}
+      />
     </div>
   );
 };
